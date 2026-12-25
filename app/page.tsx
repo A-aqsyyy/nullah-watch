@@ -1,69 +1,146 @@
-import Image from "next/image";
+"use client";
+
+import Link from "next/link";
+import { FormEvent, useState } from "react";
+import { createClient } from "@supabase/supabase-js";
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!
+);
 
 export default function Home() {
+  const [photo, setPhoto] = useState<File | null>(null);
+  const [preview, setPreview] = useState("");
+  const [coords, setCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [area, setArea] = useState("");
+  const [description, setDescription] = useState("");
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+
+  function choose(file: File | undefined) {
+    if (!file) return;
+    if (file.size > 5 * 1024 * 1024) return setMessage("This photo is over 5 MB. Choose a smaller one.");
+    if (preview) URL.revokeObjectURL(preview);
+    setPhoto(file);
+    setPreview(URL.createObjectURL(file));
+    setMessage("");
+    setSent(false);
+  }
+
+  function locate() {
+    setMessage("Finding your location...");
+    navigator.geolocation.getCurrentPosition(
+      async ({ coords: c }) => {
+        setCoords({ lat: c.latitude, lng: c.longitude });
+        setMessage("");
+        try {
+          const res = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&accept-language=en&lat=${c.latitude}&lon=${c.longitude}`
+          );
+          const a = (await res.json()).address;
+          const name = [a.suburb ?? a.neighbourhood ?? a.village, a.city ?? a.town ?? a.county, a.country]
+            .filter(Boolean).join(", ");
+          setArea((current) => current || name);
+        } catch {
+          // The area name is optional, so the person can type it.
+        }
+      },
+      () => setMessage("Allow location access, then try again."),
+      { enableHighAccuracy: true, timeout: 15000 }
+    );
+  }
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!photo || !coords) return;
+    setBusy(true);
+    setMessage("");
+
+    const path = `${crypto.randomUUID()}.${photo.name.split(".").pop()}`;
+    const upload = await supabase.storage.from("report-photos").upload(path, photo);
+    const error =
+      upload.error ??
+      (await supabase.from("reports").insert({
+        photo_path: path, latitude: coords.lat, longitude: coords.lng,
+        area_name: area, description,
+      })).error;
+
+    setBusy(false);
+    if (error) return setMessage(`Could not send: ${error.message}`);
+    setSent(true);
+    setPhoto(null); setPreview(""); setCoords(null); setArea(""); setDescription("");
+  }
+
+  const step = (n: number, text: string, done: boolean) => (
+    <h2 className="mb-2 flex items-center gap-2 font-semibold">
+      <span className="grid h-7 w-7 place-items-center rounded-full text-sm text-white"
+        style={{ background: done ? "#2e7d4f" : "#10303f" }}>
+        {done ? "✓" : n}
+      </span>
+      {text}
+    </h2>
+  );
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
+    <main>
+      <header className="band !pb-16">
+        <div className="wrap">
+          <nav className="top">
+            <span className="brand">NullahWatch</span>
+            <Link href="/map" className="link">View map</Link>
+          </nav>
+          <h1 className="title" style={{ fontSize: "clamp(1.6rem,4vw,2.4rem)", marginTop: 20, maxWidth: "none" }}>
+            Report a blocked drain before the rain does
           </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
         </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+      </header>
+
+      <div className="px-4 pb-10">
+        <form onSubmit={submit} className="sheet wrap space-y-6 !max-w-lg">
+          <section>
+            {step(1, "Photo of the drain", !!photo)}
+            <label className="field drop !p-3">
+              {preview ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={preview} alt="Your photo" className="mx-auto max-h-56 rounded-lg" />
+              ) : (
+                <span className="block py-5">Take or choose a photo</span>
+              )}
+              <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only"
+                onChange={(e) => { choose(e.target.files?.[0]); e.target.value = ""; }} />
+            </label>
+          </section>
+
+          <section>
+            {step(2, "Where is it?", !!coords)}
+            <button type="button" onClick={locate} className="ghost">
+              {coords ? "Update my location" : "Use my location"}
+            </button>
+            <input className="field" aria-label="Area name" placeholder="Area, city (filled automatically)"
+              value={area} onChange={(e) => setArea(e.target.value)} />
+            <p className="mt-1 text-xs">Area names from OpenStreetMap contributors</p>
+          </section>
+
+          <section>
+            {step(3, "Send it", sent)}
+            <textarea className="field !mt-0 mb-3" rows={2} aria-label="What is blocking it?"
+              placeholder="What is blocking it? (optional)" value={description}
+              onChange={(e) => setDescription(e.target.value)} />
+            <button disabled={busy || !photo || !coords} className="btn">
+              {busy ? "Sending..." : "Send report"}
+            </button>
+          </section>
+
+          <p role="status" className="font-semibold">{message}</p>
+          {sent && (
+            <p className="font-semibold">
+              Report sent. <Link href="/map" className="underline">See its risk score on the map</Link>
+            </p>
+          )}
+        </form>
+      </div>
+    </main>
   );
 }
