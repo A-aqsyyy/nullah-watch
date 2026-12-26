@@ -27,6 +27,23 @@ function level(risk: number | null) {
 const photoUrl = (path: string) =>
   supabase.storage.from("report-photos").getPublicUrl(path).data.publicUrl;
 
+// Reports within 30 m are treated as one drain. The list arrives sorted by risk,
+// so the first report in each group is the most urgent one.
+function metres(a: Report, b: Report) {
+  const x = (b.longitude - a.longitude) * Math.cos((a.latitude * Math.PI) / 180);
+  return Math.hypot(x, b.latitude - a.latitude) * 111320;
+}
+
+function groupNearby(list: Report[]) {
+  const groups: Report[][] = [];
+  for (const r of list) {
+    const near = groups.find((g) => metres(g[0], r) <= 30);
+    if (near) near.push(r);
+    else groups.push([r]);
+  }
+  return groups;
+}
+
 export default function MapPage() {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<import("leaflet").Map | null>(null);
@@ -52,10 +69,11 @@ export default function MapPage() {
       }).addTo(map);
 
       const list = data as Report[];
-      for (const r of list) {
+      for (const group of groupNearby(list)) {
+        const r = group[0];
         const { word, color } = level(r.risk_score);
         const popup = document.createElement("p");
-        popup.textContent = `${r.area_name || "Unknown area"}: ${word} risk`;
+        popup.textContent = `${r.area_name || "Unknown area"}: ${word} risk, ${group.length} report(s)`;
         markers.current.set(r.id, L.circleMarker([r.latitude, r.longitude], {
           radius: 11, color, fillOpacity: 0.6,
         }).bindPopup(popup).addTo(map));
@@ -81,22 +99,26 @@ export default function MapPage() {
     box.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }
 
-  async function markCleaned(id: string) {
+  async function markCleaned(ids: string[]) {
+    if (ids.length > 1 && !window.confirm(`Clear all ${ids.length} reports for this drain?`)) return;
     const code = window.prompt("Enter the city team code");
     if (!code) return;
-    const res = await fetch("/api/clean", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ id, code }),
-    });
-    if (!res.ok) return setMessage("Not marked. Check the team code and try again.");
+    for (const id of ids) {
+      const res = await fetch("/api/clean", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id, code }),
+      });
+      if (!res.ok) return setMessage("Not marked. Check the team code and try again.");
+    }
     window.location.reload();
   }
 
-  const high = reports.filter((r) => (r.risk_score ?? 0) >= 50).length;
+  const drains = groupNearby(reports);
+  const high = drains.filter((g) => (g[0].risk_score ?? 0) >= 50).length;
   const rain = Math.max(0, ...reports.map((r) => r.rain_mm ?? 0));
   const stats = [
-    { value: reports.length, label: "Open reports" },
+    { value: drains.length, label: "Drains to clean" },
     { value: high, label: "High risk" },
     { value: `${Math.round(rain)} mm`, label: "Highest 3-day rain forecast" },
   ];
@@ -131,7 +153,8 @@ export default function MapPage() {
             <div ref={box} className="h-[55vh] rounded-xl lg:sticky lg:top-4 lg:h-[70vh]"
               style={{ isolation: "isolate" }} />
             <ol className="space-y-3">
-              {reports.map((r, i) => {
+              {drains.map((group, i) => {
+                const r = group[0];
                 const { word, color } = level(r.risk_score);
                 return (
                   <li key={r.id}>
@@ -143,6 +166,9 @@ export default function MapPage() {
                       <span className="min-w-0 flex-1">
                         <span className="block font-semibold">{r.area_name || "Unknown area"}</span>
                         <span className="block text-sm">Blockage {r.blockage_score ?? "?"}%</span>
+                        {group.length > 1 && (
+                          <span className="block text-sm font-semibold">{group.length} reports of this drain</span>
+                        )}
                       </span>
                       <span className="text-right font-extrabold" style={{ color }}>
                         {word}
@@ -155,7 +181,16 @@ export default function MapPage() {
                         <p><b>Action:</b> {r.advice}</p>
                       </div>
                     )}
-                    <button onClick={() => markCleaned(r.id)} className="px-3 text-sm font-semibold underline">
+                    {group.length > 1 && (
+                      <div className="flex flex-wrap gap-2 px-3 py-2">
+                        {group.slice(1).map((other) => (
+                          // eslint-disable-next-line @next/next/no-img-element
+                          <img key={other.id} src={photoUrl(other.photo_path)} alt="Another report of this drain"
+                            className="h-12 w-16 rounded object-cover" />
+                        ))}
+                      </div>
+                    )}
+                    <button onClick={() => markCleaned(group.map((g) => g.id))} className="px-3 text-sm font-semibold underline">
                       Mark as cleaned
                     </button>
                   </li>
